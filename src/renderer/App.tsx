@@ -79,13 +79,13 @@ function App() {
         try { localStorage.removeItem('streamflow-theme'); } catch { /* storage non disponibile */ }
     }, []);
 
-    // Aggiornamento automatico: il main scarica in sottofondo e avvisa quando è
-    // pronto. A quel punto si apre una finestra che chiede se installare subito
-    // (mai durante la diretta); se si sceglie "Più tardi" si installa alla chiusura.
+    // Aggiornamento (0.10.6): all'apertura il main guarda se c'è una versione
+    // nuova e la finestra chiede se scaricarla; col sì mostra la barra del
+    // download, poi installa e riavvia. Mai durante la diretta.
     const [update, setUpdate] = useState<UpdateStatus>({ state: 'idle' });
-    // Versione per cui si è già scelto "Più tardi": la finestra non torna da sola,
-    // resta il pulsante nell'intestazione per riaprirla.
-    const [updateDeferred, setUpdateDeferred] = useState<string | null>(null);
+    // Stato in cui la finestra è stata chiusa («Non ora», «Nascondi»): non torna
+    // da sola finché lo stato non cambia; resta il pulsante nell'intestazione.
+    const [updateDismissed, setUpdateDismissed] = useState<string | null>(null);
     useEffect(() => {
         const api = window.electronAPI;
         if (!api?.onUpdateStatus) return;
@@ -248,12 +248,21 @@ function App() {
 
     // L'avviso di aggiornamento non si apre mai sopra una diretta, un collegamento
     // in corso o un'altra finestra: aspetta che il DJ abbia finito.
-    const updateReady = update.state === 'ready' ? update.version : null;
-    const showUpdateDialog = updateReady !== null
-        && updateDeferred !== updateReady
+    // La chiave dice a che punto è l'aggiornamento: chiusa la finestra in uno
+    // stato, riappare da sola solo in uno stato diverso (es. download finito o
+    // interrotto). L'avanzamento non cambia la chiave.
+    const updateKey = update.state === 'idle' ? null
+        : update.state === 'ready' ? `${update.version}:ready:${update.installing}`
+            : `${update.version}:${update.state}`;
+    const showUpdateDialog = updateKey !== null
+        && updateDismissed !== updateKey
         && !sessionActive
         && streamStatus !== 'connecting'
         && openModal === null;
+    const updateHeaderLabel = update.state === 'available' ? `Aggiorna a v${update.version}`
+        : update.state === 'downloading' ? `Scarico v${update.version} · ${Math.floor(update.percent)} %`
+            : update.state === 'ready' ? `Installa v${update.version}`
+                : update.state === 'failed' ? `Aggiornamento interrotto` : null;
 
     /** Avvio che non parte: lo dice a video e lo lascia nel registro. */
     const refuseStart = (message: string, openSettings = true) => {
@@ -370,18 +379,18 @@ function App() {
                     </span>
                 </div>
                 <div className="flex-1" />
-                {updateReady && (
+                {updateHeaderLabel && (
                     <button
                         type="button"
-                        onClick={() => setUpdateDeferred(null)}
+                        onClick={() => setUpdateDismissed(null)}
                         disabled={sessionActive || streamStatus === 'connecting'}
                         title={sessionActive
-                            ? `La versione ${updateReady} si installa quando chiudi StreamFlow, a diretta finita.`
-                            : `La versione ${updateReady} è pronta: apri l'avviso per installarla.`}
-                        className="sf-btn border-sf-green text-sf-green"
+                            ? 'Aggiornamento a diretta finita.'
+                            : 'Apri la finestra dell’aggiornamento.'}
+                        className="sf-btn border-sf-green text-sf-green tabular-nums"
                     >
                         <Icon d={ICON_DOWNLOAD} />
-                        Aggiorna a v{updateReady}
+                        {updateHeaderLabel}
                     </button>
                 )}
                 <button type="button" onClick={() => setOpenModal('nowplaying')} className="sf-btn">
@@ -468,11 +477,12 @@ function App() {
                 <SettingsPanel />
             </Modal>
 
-            {updateReady && (
+            {update.state !== 'idle' && (
                 <UpdateDialog
+                    key={updateKey}
                     isOpen={showUpdateDialog}
-                    version={updateReady}
-                    onLater={() => setUpdateDeferred(updateReady)}
+                    status={update}
+                    onClose={() => setUpdateDismissed(updateKey)}
                 />
             )}
 

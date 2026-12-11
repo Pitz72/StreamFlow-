@@ -5,8 +5,10 @@ declare const __APP_EDITION__: string;
 
 type UpdateStatus =
     | { state: 'idle' }
-    | { state: 'downloading'; version: string }
-    | { state: 'ready'; version: string };
+    | { state: 'available'; version: string }
+    | { state: 'downloading'; version: string; percent: number; transferred: number; total: number; bytesPerSecond: number }
+    | { state: 'ready'; version: string; installing: boolean }
+    | { state: 'failed'; version: string; message: string };
 
 interface ElectronAPI {
     startStream: (config: {
@@ -55,6 +57,7 @@ interface ElectronAPI {
     onWindowMinimized: (callback: (minimized: boolean) => void) => () => void;
     getUpdateStatus: () => Promise<UpdateStatus>;
     onUpdateStatus: (callback: (s: UpdateStatus) => void) => () => void;
+    downloadUpdate: () => Promise<{ ok: boolean; message?: string }>;
     installUpdate: () => Promise<{ ok: boolean; message?: string }>;
     runConnectionTest: (config: {
         host: string;

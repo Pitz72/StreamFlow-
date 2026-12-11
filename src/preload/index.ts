@@ -75,6 +75,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.on('UPDATE_STATUS', handler);
         return () => { ipcRenderer.removeListener('UPDATE_STATUS', handler); };
     },
+    /** Il sì all'aggiornamento: scarica, poi installa e riavvia. */
+    downloadUpdate: () => ipcRenderer.invoke('download-update'),
     installUpdate: () => ipcRenderer.invoke('install-update'),
     runConnectionTest: (config: {
         host: string;
