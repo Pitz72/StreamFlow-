@@ -33,6 +33,14 @@ const facts = (over: Partial<ExitFacts>): ExitFacts => ({
 });
 
 describe('classifyExit', () => {
+    it('senza Internet lo dice in italiano invece di «I/O error» (M13)', () => {
+        const log = '[tcp @ 0000016cc22e5340] Failed to resolve hostname player.runtimeradio.com: The name does not resolve for the supplied parameters\n'
+            + '[out#0/mp3 @ 0000016cc22dbcc0] Error opening output http://player.runtimeradio.com:8005/: I/O error';
+        const v = classifyExit(facts({ lastErrorLog: log }));
+        expect(v.reason).toMatch(/manca Internet/);
+        expect(v.credentialsSuspect).toBe(false);
+    });
+
     it('reset entro 3s al primo collegamento → sospetto credenziali', () => {
         const v = classifyExit(facts({ lastErrorLog: RESET_LOG, streamingStarted: true, liveSeconds: 1 }));
         expect(v.credentialsSuspect).toBe(true);

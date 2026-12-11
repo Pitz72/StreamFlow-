@@ -113,15 +113,16 @@ export function sendFilterCommand(port: number, command: string, timeoutMs = 300
 }
 
 /**
- * Verifica se la porta è libera per il bind di azmq (`tcp://*:port`, tutte le
- * interfacce). Se occupata, il chiamante rinuncia al canale live invece di far
- * fallire lo stream.
+ * Verifica se la porta è libera per il bind di azmq, che ascolta solo su
+ * 127.0.0.1. Se occupata, il chiamante rinuncia al canale live invece di far
+ * fallire lo stream. Fino alla 0.10.5 la prova ascoltava su tutte le interfacce
+ * e poteva far comparire l'avviso di Windows Firewall al primo «Vai in onda».
  */
 export function isPortFree(port: number): Promise<boolean> {
     return new Promise((resolve) => {
         const srv = net.createServer();
         srv.once('error', () => resolve(false));
         srv.once('listening', () => srv.close(() => resolve(true)));
-        srv.listen(port);
+        srv.listen(port, '127.0.0.1');
     });
 }

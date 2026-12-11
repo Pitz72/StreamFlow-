@@ -8,7 +8,7 @@ import { writeLog, writeRaw } from '../file-logger';
 import { SendMonitor, isDshowDrop, parseProgress, stallMessage, type Progress } from './send-monitor';
 import { deletePassword } from '../credentials';
 import { httpAuthCheck } from './connection-diagnostic';
-import { classifyExit } from './exit-classifier';
+import { classifyExit, DNS_FAILURE } from './exit-classifier';
 import { CaptureSource } from './capture-source';
 
 // In production (asar), ffmpeg-static resolves inside app.asar which cannot be spawned.
@@ -69,8 +69,12 @@ type StreamStatus = 'connecting' | 'connected' | 'error' | 'disconnected' | 'rec
 
 export class StreamManager {
     /** Backoff riconnessione: 5s → 10s → 30s → 60s → 120s, poi stop definitivo. */
-    private static readonly RECONNECT_DELAYS_MS = [5000, 10000, 30000, 60000, 120000];
-    /** Porta del broker azmq (bind default FFmpeg `tcp://*:5555`, client su loopback). */
+    /**
+     * Pause fra i tentativi: circa 13 minuti in tutto. Fino alla 0.10.5 erano cinque in
+     * circa 4 minuti, e un router che si riavvia bastava a chiudere la diretta (M14).
+     */
+    private static readonly RECONNECT_DELAYS_MS = [5000, 10000, 30000, 60000, 60000, 120000, 120000, 120000, 120000, 120000];
+    /** Porta del broker azmq (solo su 127.0.0.1). */
     private static readonly ZMQ_PORT = 5555;
     /**
      * Tenuta minima prima di dichiarare ON AIR. La prima riga `size=` di FFmpeg
@@ -225,6 +229,9 @@ export class StreamManager {
      * "password DJ errata" sì.
      */
     private explainConnectError(raw: string): string {
+        if (DNS_FAILURE.test(raw)) {
+            return 'il computer non trova il server: quasi sempre manca Internet. Controlla Wi-Fi o cavo di rete, poi riprova';
+        }
         if (/\b401\b|Unauthorized/i.test(raw)) {
             return 'credenziali rifiutate dal server (nome utente o password DJ errati)';
         }
@@ -453,7 +460,10 @@ export class StreamManager {
             try {
                 const dir = path.join(app.getPath('documents'), 'StreamFlow');
                 fs.mkdirSync(dir, { recursive: true });
-                const ts = new Date().toISOString().slice(0, 19).replace('T', '_').replace(/:/g, '-');
+                // Ora locale, quella che lo speaker ha sull'orologio (fino alla 0.10.5 era UTC).
+                const d = new Date();
+                const two = (n: number) => String(n).padStart(2, '0');
+                const ts = `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}_${two(d.getHours())}-${two(d.getMinutes())}-${two(d.getSeconds())}`;
                 recordPath = path.join(dir, `RuntimeRadio_${ts}.mp3`);
             } catch (e) {
                 this.log('error', `registrazione locale non disponibile (${(e as Error).message}) — lo stream parte comunque`);
@@ -707,14 +717,17 @@ export class StreamManager {
                     connectionConfirmed = true;
                     cancelConnectionTimeout();
                     const raw = diagnostic.trim().substring(0, 150);
+                    const explained = this.explainConnectError(diagnostic);
                     // Questo ramo era l'unico a NON scrivere nel log: l'errore finiva
                     // solo nel toast a video, che sparisce da solo. Risultato: il
                     // pannello si fermava su "Connecting" e la causa era irrecuperabile.
-                    this.log('error', `✗ ${this.explainConnectError(diagnostic)} — FFmpeg: ${raw}`);
+                    this.log('error', `✗ ${explained} — FFmpeg: ${raw}`);
                     // Durante una riconnessione il verdetto spetta al 'close', che
                     // pianifica il tentativo successivo: uno stato 'error' qui
                     // chiuderebbe la sessione mentre il retry è ancora in corso.
-                    if (!this.sessionWasLive) this.sendStatus('error', raw);
+                    // A video la spiegazione in italiano; la riga di FFmpeg, in
+                    // inglese, resta nel registro (M13: fino alla 0.10.5 il contrario).
+                    if (!this.sessionWasLive) this.sendStatus('error', explained.charAt(0).toUpperCase() + explained.slice(1) + '.');
                 }
                 return;
             }
@@ -806,7 +819,9 @@ export class StreamManager {
                 this.log('error', `✗ ${errorReason}`);
                 this.currentConfig = null;
                 this.sessionWasLive = false;
-                this.sendStatus('error', `FFmpeg: ${errorReason}`);
+                // Senza il prefisso «FFmpeg:»: chi trasmette non sa cos'è, e la
+                // causa è già scritta per lui.
+                this.sendStatus('error', errorReason.charAt(0).toUpperCase() + errorReason.slice(1));
                 if (credentialsSuspect && failedConfig) {
                     void this.verifyCredentialsAfterDrop(failedConfig);
                 }
@@ -937,7 +952,7 @@ export class StreamManager {
         let remaining = Math.round(delayMs / 1000);
 
         const announce = () =>
-            this.sendStatus('reconnecting', `Riconnessione tra ${remaining}s (tentativo ${attempt}/${total})`);
+            this.sendStatus('reconnecting', `riprovo fra ${remaining} s (tentativo ${attempt} di ${total})`);
 
         this.log('info', `riconnessione tra ${remaining}s (tentativo ${attempt}/${total})`);
         announce();
@@ -1163,7 +1178,10 @@ export class StreamManager {
     }
 
     public stop(sync = false) {
-        const wasActive = this.ffmpegProcess !== null || this.reconnectTimer !== null;
+        // currentConfig conta anche lui: «Annulla» durante il collegamento può arrivare
+        // prima che FFmpeg esista, e senza lo stato «fermo» l'interfaccia resterebbe
+        // su «Collegamento in corso».
+        const wasActive = this.ffmpegProcess !== null || this.reconnectTimer !== null || this.currentConfig !== null;
         this.cancelReconnect();
         this.reconnectAttempt = 0;
         this.currentConfig = null;

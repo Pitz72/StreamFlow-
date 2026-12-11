@@ -228,21 +228,21 @@ describe('conferma della diretta', () => {
 });
 
 describe('riconnessione automatica', () => {
-    it('dopo una diretta confermata i tentativi arrivano a 5/5 e poi si fermano', async () => {
+    it('dopo una diretta confermata i tentativi arrivano a 10 di 10 e poi si fermano', async () => {
         const first = await startSession();
         await goLive(first);
         await resetAfter(first, 2000);
 
-        for (let attempt = 1; attempt <= 5; attempt++) {
+        for (let attempt = 1; attempt <= 10; attempt++) {
             const announce = statuses.filter(([s]) => s === 'reconnecting').at(-1)?.[1] ?? '';
-            expect(announce).toContain(`tentativo ${attempt}/5`);
+            expect(announce).toContain(`tentativo ${attempt} di 10`);
             await vi.advanceTimersByTimeAsync(StreamManagerDelays[attempt - 1]);
             await flush();
             await resetAfter(lastProc(), 800); // ogni tentativo cade prima della conferma
         }
 
         expect(statuses.at(-1)?.[0]).toBe('error');
-        expect(statuses.at(-1)?.[1]).toMatch(/dopo 5 tentativi/);
+        expect(statuses.at(-1)?.[1]).toMatch(/dopo 10 tentativi/);
         expect(sm.isSessionActive()).toBe(false);
     });
 
@@ -259,7 +259,7 @@ describe('riconnessione automatica', () => {
         await flush();
 
         expect(statusNames()).not.toContain('error');
-        expect(statuses.at(-1)?.[1]).toContain('tentativo 2/5');
+        expect(statuses.at(-1)?.[1]).toContain('tentativo 2 di 10');
     });
 
     it('il contatore si azzera solo dopo un minuto di diretta stabile', async () => {
@@ -272,7 +272,7 @@ describe('riconnessione automatica', () => {
         const second = lastProc();
         await goLive(second);
         await resetAfter(second, 10_000);         // in onda 13s: niente azzeramento → 2/5
-        expect(statuses.at(-1)?.[1]).toContain('tentativo 2/5');
+        expect(statuses.at(-1)?.[1]).toContain('tentativo 2 di 10');
 
         await vi.advanceTimersByTimeAsync(StreamManagerDelays[1]);
         await flush();
@@ -282,7 +282,7 @@ describe('riconnessione automatica', () => {
         say(third, RESET);
         third.emit('close', 1);
         await flush();
-        expect(statuses.at(-1)?.[1]).toContain('tentativo 1/5');
+        expect(statuses.at(-1)?.[1]).toContain('tentativo 1 di 10');
     });
 });
 
@@ -569,7 +569,7 @@ describe('riallineamento dell\'interfaccia', () => {
 });
 
 /** Gli stessi ritardi di StreamManager (5s → 10s → 30s → 60s → 120s). */
-const StreamManagerDelays = [5000, 10000, 30000, 60000, 120000];
+const StreamManagerDelays = [5000, 10000, 30000, 60000, 60000, 120000, 120000, 120000, 120000, 120000];
 
 // Righe vere di ffmpeg-static (29/10/2026): server che chiude con un reset a
 // diretta avviata, e porta senza servizio.
@@ -629,7 +629,7 @@ describe('registrazione locale (muxer tee)', () => {
         await flush();
 
         expect(statuses.at(-1)?.[0]).toBe('reconnecting');
-        expect(statuses.at(-1)?.[1]).toMatch(/tentativo 2\/5/);
+        expect(statuses.at(-1)?.[1]).toMatch(/tentativo 2 di 10/);
         expect(sm.isSessionActive()).toBe(true);
     });
 
@@ -640,7 +640,7 @@ describe('registrazione locale (muxer tee)', () => {
         await flush();
 
         expect(statuses.at(-1)?.[0]).toBe('error');
-        expect(statuses.at(-1)?.[1]).toMatch(/nessuna risposta dal server sulla porta 8005/);
+        expect(statuses.at(-1)?.[1]).toMatch(/nessuna risposta dal server sulla porta 8005/i);
     });
 });
 
@@ -657,7 +657,7 @@ describe('nessuno stato presunto', () => {
 
         expect(statusNames()).not.toContain('connected');
         expect(statuses.at(-1)?.[0]).toBe('error');
-        expect(statuses.at(-1)?.[1]).toMatch(/nessuna trasmissione partita/);
+        expect(statuses.at(-1)?.[1]).toMatch(/nessuna trasmissione partita/i);
     });
 });
 

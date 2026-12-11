@@ -97,6 +97,14 @@ function App() {
     // lo status 'connecting' torna dal main via IPC — nel frattempo un secondo
     // click avvierebbe un secondo stream.
     const startInFlightRef = useRef(false);
+    // Istante del clic su «Vai in onda»: un doppio clic non deve trasformarsi in
+    // «Annulla il collegamento» un attimo dopo.
+    const startClickedAtRef = useRef(0);
+
+    // La diretta è stata confermata e non è ancora finita (anche durante cadute e
+    // riconnessioni): il timer conta la sessione intera invece di ripartire da zero
+    // a ogni riconnessione, come faceva fino alla 0.10.5.
+    const [sessionLive, setSessionLive] = useState(false);
 
     // Ref sui metadata correnti: evita di ri-sottoscrivere il listener IPC
     // a ogni keystroke nei campi Artist/Title.
@@ -180,10 +188,12 @@ function App() {
                 // Il dispositivo perso invece si ripete ogni secondo: se manca ancora, torna da sé.
                 if (status !== 'connected') setSourceLostSeconds(null);
 
+                if (status === 'disconnected' || status === 'error') setSessionLive(false);
                 if (status === 'reconnecting') {
                     setIsStreaming(false);
                 } else if (status === 'connected') {
                     setIsStreaming(true);
+                    setSessionLive(true);
                     // Auto-send metadata as soon as the stream is confirmed live
                     const meta = metadataRef.current;
                     if (window.electronAPI && (meta.artist || meta.title)) {
@@ -223,6 +233,7 @@ function App() {
                 setStreamStatus(status);
                 setStatusDetail(status === 'reconnecting' ? (message || null) : null);
                 setIsStreaming(status === 'connected');
+                setSessionLive(status === 'connected' || status === 'reconnecting');
             })
             .catch(() => { /* main non raggiungibile: resta lo stato iniziale */ });
     }, [setIsStreaming, setStreamStatus]);
@@ -274,12 +285,14 @@ function App() {
     const toggleStream = async () => {
         if (!window.electronAPI) return;
 
-        if (sessionActive) {
+        if (sessionActive || streamStatus === 'connecting') {
+            if (streamStatus === 'connecting' && Date.now() - startClickedAtRef.current < 1000) return;
             window.electronAPI.stopStream();
             return;
         }
 
         if (startInFlightRef.current) return;
+        startClickedAtRef.current = Date.now();
 
         if (selectedDeviceId === 'default' || !selectedDeviceLabel || selectedDeviceLabel === 'default') {
             refuseStart('Seleziona un Audio Input Device specifico in Configurazione.');
@@ -415,7 +428,7 @@ function App() {
                     )}
                 </div>
 
-                <Timer isRunning={isStreaming} />
+                <Timer isRunning={sessionLive} />
 
                 <span className={`text-[clamp(18px,3vh,26px)] font-semibold text-center max-w-full truncate ${nowPlaying ? 'text-sf-inkSoft' : 'text-sf-inkFaint'}`}>
                     {nowPlaying || 'Nessun titolo per il player: impostalo in Now Playing'}
@@ -430,7 +443,6 @@ function App() {
                     <OnAirButton
                         isOn={sessionActive}
                         onClick={toggleStream}
-                        disabled={streamStatus === 'connecting'}
                         status={streamStatus}
                     />
                 </div>

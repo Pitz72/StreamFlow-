@@ -30,9 +30,11 @@ const OnAirButton = ({ isOn, onClick, disabled = false, status }: OnAirButtonPro
             label: 'Chiudi la diretta',
             cls: 'bg-sf-onair border border-sf-onairEdge text-white hover:brightness-110',
         },
+        // Si può annullare anche il collegamento (fino alla 0.10.5 il pulsante era
+        // spento: con un server che non risponde si aspettavano 15 secondi).
         connecting: {
-            label: 'Collegamento in corso…',
-            cls: 'bg-sf-surface border-2 border-sf-amber text-sf-amberInk',
+            label: 'Annulla il collegamento',
+            cls: 'bg-sf-surface border-2 border-sf-amber text-sf-amberInk hover:bg-sf-raised',
         },
         reconnecting: {
             label: 'Annulla la riconnessione',

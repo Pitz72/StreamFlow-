@@ -147,6 +147,20 @@ function createWindow() {
         autoHideMenuBar: true,
     });
 
+    // Nell'app installata niente ricarica (Ctrl+R, F5) né strumenti di sviluppo
+    // (Ctrl+Maiusc+I, F12): in MIX MODE l'audio nasce nell'interfaccia, e un
+    // ricaricamento dato per sbaglio è un buco nella diretta.
+    if (app.isPackaged) {
+        mainWindow.webContents.on('before-input-event', (event, input) => {
+            if (input.type !== 'keyDown') return;
+            const key = input.key.toLowerCase();
+            const ctrl = input.control || input.meta;
+            const reload = key === 'f5' || (ctrl && key === 'r');
+            const devtools = key === 'f12' || (ctrl && input.shift && (key === 'i' || key === 'j' || key === 'c'));
+            if (reload || devtools) event.preventDefault();
+        });
+    }
+
     // Il renderer carica solo contenuto locale: blocca window.open e navigazioni esterne.
     mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     mainWindow.webContents.on('will-navigate', (event, url) => {
@@ -181,6 +195,21 @@ function createWindow() {
     initializeIpc(mainWindow);
     setUpdaterWindow(mainWindow);
 }
+
+// Errori imprevisti nel processo principale: senza un gestore Electron li mostra in
+// una finestra in inglese e nel file di log non resta niente. Si scrivono nel log e
+// si va avanti: la diretta, se c'è, vive in FFmpeg e non va abbattuta per questo.
+process.on('uncaughtException', (err) => {
+    try {
+        logSystem('error', `errore imprevisto nel programma: ${err?.stack ?? String(err)}`.substring(0, 2000));
+    } catch { /* il log stesso non è disponibile */ }
+});
+process.on('unhandledRejection', (reason) => {
+    try {
+        const text = reason instanceof Error ? (reason.stack ?? reason.message) : String(reason);
+        logSystem('error', `operazione non riuscita senza gestione: ${text}`.substring(0, 2000));
+    } catch { /* vedi sopra */ }
+});
 
 // Una sola istanza: due StreamFlow si contenderebbero il device audio e il harbor.
 const gotSingleInstanceLock = app.requestSingleInstanceLock();

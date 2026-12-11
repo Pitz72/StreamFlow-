@@ -19,6 +19,8 @@ import path from 'path';
 const RETENTION_DAYS = 7;
 
 let logFilePath: string | null = null;
+/** Giorno del file aperto: a mezzanotte si passa al file del giorno nuovo. */
+let logFileDay = '';
 let initialized = false;
 
 /**
@@ -67,12 +69,13 @@ export function initFileLogger(): boolean {
         const dir = getLogDir();
         fs.mkdirSync(dir, { recursive: true });
         pruneOldLogs(dir);
-        logFilePath = path.join(dir, `streamflow-${dayKey(new Date())}.log`);
+        logFileDay = dayKey(new Date());
+        logFilePath = path.join(dir, `streamflow-${logFileDay}.log`);
 
         const header = [
             '',
             '='.repeat(72),
-            `StreamFlow ${app.getVersion()} — avvio ${new Date().toISOString()}`,
+            `StreamFlow ${app.getVersion()} — avvio ${dayKey(new Date())} ${stamp(new Date())}`,
             `piattaforma: ${process.platform} ${process.arch} | electron ${process.versions.electron} | node ${process.versions.node}`,
             '='.repeat(72),
             '',
@@ -87,12 +90,32 @@ export function initFileLogger(): boolean {
     }
 }
 
+/**
+ * Il file in cui scrivere adesso. Fino alla 0.10.5 restava quello del giorno
+ * d'avvio anche con StreamFlow aperto per più giorni: una diretta della notte
+ * finiva nel file del giorno prima, e la pulizia dei 7 giorni lo cancellava prima.
+ */
+function currentFile(now: Date): string | null {
+    if (!logFilePath) return null;
+    const day = dayKey(now);
+    if (day !== logFileDay) {
+        const previous = logFileDay;
+        logFileDay = day;
+        logFilePath = path.join(path.dirname(logFilePath), `streamflow-${day}.log`);
+        try {
+            fs.appendFileSync(logFilePath, `\n${'='.repeat(72)}\nStreamFlow ${app.getVersion()} — continua dal ${previous} (programma aperto da prima di mezzanotte)\n${'='.repeat(72)}\n`, 'utf8');
+        } catch { /* vedi writeLog */ }
+    }
+    return logFilePath;
+}
+
 /** Scrive una riga nel log del giorno. Mai lancia. */
 export function writeLog(source: string, level: string, message: string) {
-    if (!logFilePath) return;
+    const file = currentFile(new Date());
+    if (!file) return;
     try {
         const line = `[${stamp(new Date())}] [${source}/${level}] ${redact(message)}\n`;
-        fs.appendFileSync(logFilePath, line, 'utf8');
+        fs.appendFileSync(file, line, 'utf8');
     } catch { /* scrittura fallita: la diretta viene prima del log */ }
 }
 
@@ -101,7 +124,8 @@ export function writeLog(source: string, level: string, message: string) {
  * distinguerlo dagli eventi applicativi. Mai lancia.
  */
 export function writeRaw(tag: string, text: string) {
-    if (!logFilePath) return;
+    const file = currentFile(new Date());
+    if (!file) return;
     try {
         const body = redact(text)
             .split('\n')
@@ -110,7 +134,7 @@ export function writeRaw(tag: string, text: string) {
             .map((l) => `    | ${l}`)
             .join('\n');
         if (!body) return;
-        fs.appendFileSync(logFilePath, `[${stamp(new Date())}] [${tag}]\n${body}\n`, 'utf8');
+        fs.appendFileSync(file, `[${stamp(new Date())}] [${tag}]\n${body}\n`, 'utf8');
     } catch { /* vedi writeLog */ }
 }
 

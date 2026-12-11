@@ -52,6 +52,12 @@ const RST_PATTERN = /(10054|10053|WSAECONNRESET|WSAECONNABORTED|Connection reset
 // misurato con ffmpeg-static, 5,5s contro una porta senza servizio.
 const UNREACHABLE_PATTERN = /(Error number -138\b|10060|10061|Connection timed out|Connection refused)/i;
 
+// Il nome del server non si risolve: quasi sempre manca Internet. Misurato il
+// 11/12/2026 con ffmpeg-static: «Failed to resolve hostname … The name does not
+// resolve for the supplied parameters», poi «Error opening output …: I/O error».
+// Fino alla 0.10.5 a video arrivava proprio quest'ultima riga, in inglese (M13).
+export const DNS_FAILURE = /Failed to resolve hostname|getaddrinfo|No such host is known|Name or service not known|nodename nor servname/i;
+
 export function classifyExit(f: ExitFacts): ExitVerdict {
     const errorLines = f.lastErrorLog.split('\n').map(l => l.trim()).filter(l => l);
     const firstMeaningful = errorLines.find(l => HTTP_ERROR.test(l));
@@ -63,7 +69,9 @@ export function classifyExit(f: ExitFacts): ExitVerdict {
     const credentialsSuspect = !f.liveConfirmed && !f.sessionWasLive && kicked && f.liveSeconds <= 3;
 
     let reason: string;
-    if (credentialsSuspect) {
+    if (!f.streamingStarted && DNS_FAILURE.test(f.lastErrorLog)) {
+        reason = 'il computer non trova il server: quasi sempre manca Internet. Controlla Wi-Fi o cavo di rete.';
+    } else if (credentialsSuspect) {
         reason = `caduta dopo ${f.liveSeconds}s, prima della conferma. Quasi certamente CREDENZIALI RIFIUTATE: il server risponde "401 Unauthorized" e chiude, ma FFmpeg non legge la risposta e riporta solo un errore di rete. Verifico le credenziali leggendo la risposta vera del server...`;
     } else if (kicked && f.liveSeconds <= 3) {
         // Qui si arriva solo durante una riconnessione (al primo collegamento

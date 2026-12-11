@@ -78,8 +78,17 @@ export const useAudioVisualizer = (deviceId: string, enabled: boolean): Visualiz
                 const targetDeviceId = resolvedId ? { exact: resolvedId } : undefined;
                 fallback = !resolvedId;
 
+                // Senza i trattamenti da videochiamata di Chromium: col guadagno
+                // automatico acceso le barre mostravano un livello «aggiustato»,
+                // non quello che va in onda (M16, analisi del 13/11/2026; lo stesso
+                // difetto corretto in MIX MODE nella 0.8.1).
                 stream = await navigator.mediaDevices.getUserMedia({
-                    audio: targetDeviceId ? { deviceId: targetDeviceId } : true
+                    audio: {
+                        ...(targetDeviceId ? { deviceId: targetDeviceId } : {}),
+                        echoCancellation: false,
+                        noiseSuppression: false,
+                        autoGainControl: false,
+                    },
                 });
                 if (cancelled) {
                     stream.getTracks().forEach(t => t.stop());
