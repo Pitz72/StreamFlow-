@@ -34,7 +34,7 @@ interface Props {
 
 const DiagnosticTest = ({ sessionActive, onStart }: Props) => {
     const [status, setStatus] = useState<DiagnosticStatus | null>(null);
-    const [now, setNow] = useState(Date.now());
+    const [now, setNow] = useState(() => Date.now());
     const [copied, setCopied] = useState(false);
 
     useEffect(() => {
