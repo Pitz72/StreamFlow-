@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useAudioDevices } from '../hooks/useAudioDevices';
 import { useStore } from '../store/useStore';
 import { STATION_PRESET, OTHER_DJ } from '../config/stationPreset';
+import DiagnosticTest from './DiagnosticTest';
 
 /**
  * Ripulisce la password incollata.
@@ -60,18 +61,17 @@ const SettingsPanel = () => {
     // test di connessione toglieva il canale al tentativo in corso.
     const sessionActive = isStreaming || streamStatus === 'connecting' || streamStatus === 'reconnecting';
 
-    const [testing, setTesting] = useState(false);
     const [tab, setTab] = useState<Tab>('accesso');
     const [showPassword, setShowPassword] = useState(false);
 
     // D2: il test occupa il mount per una ventina di secondi con un segnale di
-    // prova, quindi non deve mai partire durante una diretta.
+    // prova, quindi non deve mai partire durante una diretta. Passi ed esito li
+    // mostra DiagnosticTest, con lo stato tenuto dal processo principale.
     const runConnectionTest = async () => {
         if (!streamConfig.password.trim()) {
-            setErrorMessage('Inserisci la password prima di lanciare il test.');
+            setErrorMessage('Scrivi la password in «DJ e accesso» prima di lanciare il test.');
             return;
         }
-        setTesting(true);
         try {
             const res = await window.electronAPI.runConnectionTest({
                 host: streamConfig.host,
@@ -81,13 +81,11 @@ const SettingsPanel = () => {
                 password: streamConfig.password,
                 bitrate: streamConfig.bitrate,
             });
-            if (!res.ok) {
-                setErrorMessage('Test connessione fallito — apri il registro eventi in basso per il dettaglio.');
+            if (!res.started && res.reason === 'session') {
+                setErrorMessage('Il test non parte durante una diretta: usa lo stesso canale.');
             }
         } catch {
             setErrorMessage('Impossibile eseguire il test di connessione.');
-        } finally {
-            setTesting(false);
         }
     };
 
@@ -340,16 +338,18 @@ const SettingsPanel = () => {
                 )}
 
                 {tab === 'diagnostica' && (
+                    <>
+                    <div className="sf-card flex flex-col gap-4">
+                        <p className="text-[14px] text-sf-inkDim leading-relaxed">
+                            <strong className="text-sf-ink">Test connessione</strong> prova, uno dopo l&apos;altro,
+                            server, porta, password e 20 secondi di trasmissione, e dice qui sotto com&apos;è andata.
+                            Non serve il microfono, ma occupa il canale della radio: non lanciarlo mentre
+                            qualcuno è in onda.
+                        </p>
+                        <DiagnosticTest sessionActive={sessionActive} onStart={() => { void runConnectionTest(); }} />
+                    </div>
                     <div className="sf-card flex flex-col gap-4">
                         <div className="flex flex-wrap gap-3">
-                            <button
-                                type="button"
-                                onClick={runConnectionTest}
-                                disabled={testing || sessionActive}
-                                className="sf-btn bg-sf-greenDeep border-sf-green"
-                            >
-                                {testing ? 'Test in corso…' : 'Test connessione'}
-                            </button>
                             <button
                                 type="button"
                                 onClick={() => window.electronAPI.exportLogs()}
@@ -366,18 +366,13 @@ const SettingsPanel = () => {
                             </button>
                         </div>
                         <p className="text-[14px] text-sf-inkDim leading-relaxed">
-                            <strong className="text-sf-ink">Test connessione</strong> prova DNS, porta
-                            e trasmissione (20 secondi di silenzio) e scrive dove si rompe. Non serve il
-                            microfono, ma occupa il canale: non lanciarlo mentre qualcuno è in onda.
-                            Segui l&apos;esito nel registro eventi in basso.
-                        </p>
-                        <p className="text-[14px] text-sf-inkDim leading-relaxed">
                             <strong className="text-sf-ink">Esporta i log sul Desktop</strong> mette in un solo
                             file i log degli ultimi giorni e lo mostra in Esplora risorse, pronto da mandare
                             in caso di problemi (c&apos;è anche nella barra del registro eventi, in basso).
                             Contengono i dettagli tecnici; le password non vengono mai scritte nel log.
                         </p>
                     </div>
+                    </>
                 )}
             </div>
         </div>

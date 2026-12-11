@@ -35,12 +35,20 @@ export interface DiagnosticResult {
     ok: boolean;
     /** Riepilogo in italiano, già pronto da mostrare o da incollare in una mail. */
     summary: string;
+    /** Il verdetto in una frase, per la finestra di diagnostica. */
+    verdict: string;
 }
 
 type Emit = (level: 'info' | 'success' | 'error', message: string) => void;
 
+/** I quattro passi del test, nell'ordine in cui si fanno. */
+export type DiagnosticStepId = 'dns' | 'tcp' | 'auth' | 'probe';
+export type DiagnosticStepState = 'pending' | 'running' | 'ok' | 'fail' | 'skipped';
+/** Avanzamento per la finestra di diagnostica: un passo cambia stato, con il dettaglio. */
+export type DiagnosticProgress = (step: DiagnosticStepId, state: DiagnosticStepState, detail?: string) => void;
+
 /** Durata della trasmissione di prova. Abbastanza da superare il punto di rottura osservato (~1s). */
-const PROBE_SECONDS = 20;
+export const PROBE_SECONDS = 20;
 const TCP_TIMEOUT_MS = 8000;
 
 /** Risolve tutti gli indirizzi dell'host, IPv4 e IPv6. */
@@ -149,14 +157,15 @@ interface ProbeOutcome {
     kbSent: number;
     exitCode: number | null;
     reset: boolean;
-    httpStatus: string | null;
+    /** FFmpeg non è nemmeno partito: perché. */
+    failure: string | null;
 }
 
 /**
  * Trasmette PROBE_SECONDS di silenzio generato (`anullsrc`) verso il server
- * reale, con gli stessi header della diretta. `-loglevel verbose` fa stampare
- * a FFmpeg l'intero dialogo HTTP, risposta del server inclusa: è l'unica via
- * per vedere se qualcosa si sta interponendo tra client e harbor.
+ * reale, con gli stessi header della diretta. `-loglevel verbose` scrive nel file
+ * i dettagli del collegamento. La risposta HTTP del server invece NON la stampa
+ * (misurato il 13/11/2026): la legge `httpAuthCheck`, al passo precedente.
  */
 function ffmpegProbe(cfg: DiagnosticConfig, emit: Emit): Promise<ProbeOutcome> {
     return new Promise((resolve) => {
@@ -188,7 +197,7 @@ function ffmpegProbe(cfg: DiagnosticConfig, emit: Emit): Promise<ProbeOutcome> {
         ];
 
         if (!ffmpegPath) {
-            resolve({ connected: false, survivedSeconds: 0, kbSent: 0, exitCode: null, reset: false, httpStatus: 'binario FFmpeg non trovato' });
+            resolve({ connected: false, survivedSeconds: 0, kbSent: 0, exitCode: null, reset: false, failure: 'binario FFmpeg non trovato' });
             return;
         }
 
@@ -197,7 +206,6 @@ function ffmpegProbe(cfg: DiagnosticConfig, emit: Emit): Promise<ProbeOutcome> {
         let connectedAt = 0;
         let kbSent = 0;
         let reset = false;
-        let httpStatus: string | null = null;
         // Guardia: se FFmpeg si impianta senza mai uscire, non lasciamo la
         // promise pendente (bloccherebbe il pulsante in Configurazione).
         const hardStop = setTimeout(() => {
@@ -206,16 +214,9 @@ function ffmpegProbe(cfg: DiagnosticConfig, emit: Emit): Promise<ProbeOutcome> {
 
         proc.stderr?.on('data', (data) => {
             const msg: string = data.toString();
-            // Tutto su file: al livello verbose qui dentro c'è il dialogo HTTP completo.
+            // Tutto su file: al livello verbose qui dentro ci sono i dettagli del collegamento.
             writeRaw('probe', msg);
 
-            if (!httpStatus) {
-                const m = msg.match(/HTTP\/1\.[01]\s+(\d{3}[^\r\n]*)/);
-                if (m) {
-                    httpStatus = m[1].trim();
-                    emit('info', `risposta HTTP del server: ${httpStatus}`);
-                }
-            }
             if (/10054|10053|WSAECONNRESET|WSAECONNABORTED|Connection reset/i.test(msg)) reset = true;
 
             const sizeMatch = msg.match(/size=\s*(\d+)\s*(k|Ki)?B/i);
@@ -230,32 +231,45 @@ function ffmpegProbe(cfg: DiagnosticConfig, emit: Emit): Promise<ProbeOutcome> {
 
         proc.on('error', (e) => {
             clearTimeout(hardStop);
-            resolve({ connected, survivedSeconds: 0, kbSent, exitCode: null, reset, httpStatus: e.message });
+            resolve({ connected, survivedSeconds: 0, kbSent, exitCode: null, reset, failure: e.message });
         });
 
         proc.on('close', (code) => {
             clearTimeout(hardStop);
             const survived = connectedAt ? Math.round((Date.now() - connectedAt) / 1000) : 0;
-            resolve({ connected, survivedSeconds: survived, kbSent, exitCode: code, reset, httpStatus });
+            resolve({ connected, survivedSeconds: survived, kbSent, exitCode: code, reset, failure: null });
         });
     });
 }
 
 /**
  * Esegue l'intera sequenza. Ogni passo viene annunciato via `emit` (che finisce
- * sia nel pannello Log sia nel file) così l'utente vede il progresso.
+ * sia nel registro sia nel file) e via `progress` (la finestra di diagnostica,
+ * dalla 0.10.6: fino ad allora l'esito si leggeva solo nel registro, in basso).
  */
-export async function runConnectionDiagnostic(cfg: DiagnosticConfig, emit: Emit): Promise<DiagnosticResult> {
+export async function runConnectionDiagnostic(
+    cfg: DiagnosticConfig,
+    emit: Emit,
+    progress: DiagnosticProgress = () => {},
+): Promise<DiagnosticResult> {
     const lines: string[] = [];
     const record = (level: 'info' | 'success' | 'error', msg: string) => {
         lines.push(msg);
         emit(level, msg);
+    };
+    /** Passi non fatti perché uno prima è fallito. */
+    const skipFrom = (steps: DiagnosticStepId[]) => steps.forEach((s) => progress(s, 'skipped'));
+    const finish = (ok: boolean, verdict: string): DiagnosticResult => {
+        writeLog('system', ok ? 'success' : 'error', `esito del test: ${verdict}`);
+        writeLog('system', 'info', '───── TEST CONNESSIONE: fine ─────');
+        return { ok, summary: lines.join('\n'), verdict };
     };
 
     writeLog('system', 'info', '───── TEST CONNESSIONE: inizio ─────');
     record('info', `test connessione → ${cfg.host}:${cfg.port}${cfg.mount || '/'} (${PROBE_SECONDS}s di silenzio di prova)`);
 
     // ── 1. DNS ────────────────────────────────────────────────────────────
+    progress('dns', 'running');
     let addresses: { address: string; family: number }[] = [];
     try {
         addresses = await resolveAll(cfg.host);
@@ -265,57 +279,87 @@ export async function runConnectionDiagnostic(cfg: DiagnosticConfig, emit: Emit)
         if (v6.length > 0 && v4.length > 0) {
             record('info', 'host raggiungibile sia in IPv4 sia in IPv6: se il percorso IPv6 è difettoso, la connessione si apre e muore subito dopo');
         }
+        progress('dns', 'ok', `${cfg.host} → ${[...v4, ...v6].join(', ')}`);
     } catch (e) {
+        const code = (e as NodeJS.ErrnoException).code ?? '';
         record('error', `DNS fallito: ${(e as Error).message} — il nome host non si risolve da questa rete`);
-        return { ok: false, summary: lines.join('\n') };
+        progress('dns', 'fail', `${cfg.host} non si trova (${code || (e as Error).message})`);
+        skipFrom(['tcp', 'auth', 'probe']);
+        return finish(false, 'Il computer non trova il server. Quasi sempre manca Internet: controlla Wi-Fi o cavo di rete, poi riprova.');
     }
 
     // ── 2. TCP, indirizzo per indirizzo ───────────────────────────────────
+    progress('tcp', 'running');
     const port = parseInt(cfg.port, 10);
     let anyTcpOk = false;
+    let bestMs = Infinity;
+    let lastTcpError = '';
     for (const a of addresses) {
         const r = await tcpProbe(a.address, port, a.family);
         if (r.ok) {
             anyTcpOk = true;
+            bestMs = Math.min(bestMs, r.ms);
             record('success', `TCP IPv${a.family} ${a.address}:${port} — connesso in ${r.ms}ms`);
         } else {
+            lastTcpError = r.error ?? '';
             record('error', `TCP IPv${a.family} ${a.address}:${port} — FALLITO dopo ${r.ms}ms (${r.error})`);
         }
     }
     if (!anyTcpOk) {
         record('error', 'nessun indirizzo raggiungibile sulla porta: la porta è bloccata da firewall/antivirus o dalla rete');
-        writeLog('system', 'info', '───── TEST CONNESSIONE: fine ─────');
-        return { ok: false, summary: lines.join('\n') };
+        progress('tcp', 'fail', `porta ${port} chiusa o irraggiungibile (${lastTcpError})`);
+        skipFrom(['auth', 'probe']);
+        return finish(false, `Il server si trova ma la porta ${port} non risponde: server spento, oppure un firewall o un antivirus la blocca.`);
     }
+    progress('tcp', 'ok', `porta ${port} aperta, risposta in ${bestMs} ms`);
 
     // ── 3. Credenziali ────────────────────────────────────────────────────
     // Prima della prova lunga: è il controllo più informativo e costa mezzo secondo.
+    progress('auth', 'running');
     const auth = await httpAuthCheck(cfg);
     const authFailed = auth.status === 401 || auth.status === 403 || auth.status === null;
     record(authFailed ? 'error' : 'success', `credenziali per "${cfg.icecastUser || 'source'}": ${auth.text}`);
     if (authFailed) {
         record('error', 'test interrotto: senza credenziali valide la prova di trasmissione fallirebbe con un errore di rete fuorviante (-10054), non con un messaggio di autenticazione');
-        writeLog('system', 'info', '───── TEST CONNESSIONE: fine ─────');
-        return { ok: false, summary: lines.join('\n') };
+        progress('auth', 'fail', auth.text);
+        skipFrom(['probe']);
+        const verdict = auth.status === 401
+            ? 'La password non è quella giusta per questo nome utente. Ricontrollala (maiuscole comprese) o chiedine una nuova.'
+            : auth.status === 403
+                ? 'Il server riconosce il nome utente ma non lo fa trasmettere: forse qualcuno è già in onda, oppure l\'utente non è abilitato.'
+                : auth.text.startsWith('il server ha chiuso')
+                    ? 'Il server non riconosce questo nome utente. Controlla di aver scelto lo studio giusto in «DJ e accesso».'
+                    : `Il server non ha risposto alla verifica della password (${auth.text}).`;
+        return finish(false, verdict);
     }
+    progress('auth', 'ok', `nome utente e password accettati (${cfg.icecastUser || 'source'})`);
 
-    // ── 4. PUT reale con log verboso ──────────────────────────────────────
+    // ── 4. Trasmissione di prova ──────────────────────────────────────────
+    progress('probe', 'running');
     record('info', `invio ${PROBE_SECONDS}s di prova con log dettagliato...`);
     const p = await ffmpegProbe(cfg, emit);
 
-    if (p.httpStatus) record('info', `stato HTTP: ${p.httpStatus}`);
+    if (p.failure) record('error', `prova di trasmissione non avviata: ${p.failure}`);
 
+    let verdict: string;
     if (!p.connected) {
-        record('error', 'il server non ha mai accettato il flusso: credenziali rifiutate o mount errato (vedi il dettaglio HTTP nel file di log)');
+        record('error', 'il server non ha mai accettato il flusso: credenziali rifiutate o mount errato (dettagli nel file di log)');
+        progress('probe', 'fail', 'il server non ha accettato il flusso');
+        verdict = 'Password accettata, ma il server non ha preso la trasmissione di prova. Esporta i log e mandali a chi gestisce la radio.';
     } else if (p.reset && p.survivedSeconds < PROBE_SECONDS) {
         record('error', `flusso interrotto dal server dopo ${p.survivedSeconds}s (${p.kbSent} kB inviati) con una chiusura netta della connessione. Il livello TCP e l'autenticazione funzionano: qualcosa taglia il flusso HTTP mentre scorre — tipicamente un antivirus con scansione web, o un intermediario di rete.`);
+        progress('probe', 'fail', `interrotta dopo ${p.survivedSeconds} s su ${PROBE_SECONDS}`);
+        verdict = `La trasmissione parte ma viene tagliata dopo ${p.survivedSeconds} secondi. Di solito è un antivirus che controlla il traffico web, oppure un'altra sorgente collegata con lo stesso nome utente.`;
     } else if (p.survivedSeconds >= PROBE_SECONDS - 2) {
         record('success', `test superato: ${p.survivedSeconds}s di trasmissione continua, ${p.kbSent} kB inviati senza interruzioni`);
+        progress('probe', 'ok', `${p.survivedSeconds} s trasmessi senza interruzioni (${p.kbSent} kB)`);
+        verdict = 'Tutto a posto: server trovato, porta aperta, password giusta e 20 secondi trasmessi senza interruzioni. Puoi andare in onda.';
     } else {
         record('error', `flusso terminato in anticipo dopo ${p.survivedSeconds}s (uscita FFmpeg ${p.exitCode}) — dettagli completi nel file di log`);
+        progress('probe', 'fail', `finita dopo ${p.survivedSeconds} s su ${PROBE_SECONDS}`);
+        verdict = `La trasmissione di prova si è fermata dopo ${p.survivedSeconds} secondi: la linea non regge, oppure il server ha chiuso. Riprova; se si ripete, esporta i log.`;
     }
 
-    writeLog('system', 'info', '───── TEST CONNESSIONE: fine ─────');
     const ok = p.connected && p.survivedSeconds >= PROBE_SECONDS - 2;
-    return { ok, summary: lines.join('\n') };
+    return finish(ok, verdict);
 }

@@ -59,6 +59,8 @@ interface ElectronAPI {
     onUpdateStatus: (callback: (s: UpdateStatus) => void) => () => void;
     downloadUpdate: () => Promise<{ ok: boolean; message?: string }>;
     installUpdate: () => Promise<{ ok: boolean; message?: string }>;
+    getDiagnosticStatus: () => Promise<DiagnosticStatus>;
+    onDiagnosticStatus: (callback: (s: DiagnosticStatus) => void) => () => void;
     runConnectionTest: (config: {
         host: string;
         port: string;
@@ -66,7 +68,16 @@ interface ElectronAPI {
         icecastUser: string;
         password: string;
         bitrate: string;
-    }) => Promise<{ ok: boolean; summary: string }>;
+    }) => Promise<{ started: boolean; reason?: 'running' | 'session' }>;
+}
+
+type DiagnosticStepId = 'dns' | 'tcp' | 'auth' | 'probe';
+interface DiagnosticStatus {
+    running: boolean;
+    probeStartedAt: number | null;
+    probeSeconds: number;
+    steps: Record<DiagnosticStepId, { state: 'pending' | 'running' | 'ok' | 'fail' | 'skipped'; detail?: string }>;
+    result: { ok: boolean; verdict: string; summary: string; finishedAt: number } | null;
 }
 
 interface Window {

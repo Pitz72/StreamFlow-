@@ -78,6 +78,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
     /** Il sì all'aggiornamento: scarica, poi installa e riavvia. */
     downloadUpdate: () => ipcRenderer.invoke('download-update'),
     installUpdate: () => ipcRenderer.invoke('install-update'),
+    /** Stato del test di connessione: passi, barra della prova, esito. */
+    getDiagnosticStatus: () => ipcRenderer.invoke('get-diagnostic-status'),
+    onDiagnosticStatus: (callback: (s: unknown) => void) => {
+        const handler = (_event: IpcRendererEvent, s: unknown) => callback(s);
+        ipcRenderer.on('DIAGNOSTIC_STATUS', handler);
+        return () => { ipcRenderer.removeListener('DIAGNOSTIC_STATUS', handler); };
+    },
     runConnectionTest: (config: {
         host: string;
         port: string;

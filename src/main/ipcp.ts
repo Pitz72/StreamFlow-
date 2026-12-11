@@ -3,7 +3,10 @@ import { StreamManager } from './streaming/ffmpeg-manager';
 import { MetadataManager } from './streaming/metadata-manager';
 import { savePassword, loadPassword, deletePassword } from './credentials';
 import { initFileLogger, writeLog, getLogDir, openLogFolder, exportLogs } from './file-logger';
-import { runConnectionDiagnostic, DiagnosticConfig } from './streaming/connection-diagnostic';
+import {
+    runConnectionDiagnostic, PROBE_SECONDS,
+    type DiagnosticConfig, type DiagnosticStepId, type DiagnosticStepState,
+} from './streaming/connection-diagnostic';
 import { AlertPolicy, shortReason, type AlertAction } from './alert-policy';
 import { bindAlertWindow, clearAlert, raiseAlert, resolveAlert } from './alerts';
 
@@ -51,6 +54,28 @@ const applyAlert = (action: AlertAction) => {
  * pannello: chiuso il modale, il pulsante del test tornava cliccabile.
  */
 let diagnosticRunning = false;
+
+/**
+ * Stato del test per la finestra di diagnostica (M11, 0.10.6). Vive qui e non nel
+ * pannello: chiusa e riaperta la finestra, il test in corso e il suo esito restano.
+ */
+type StepView = { state: DiagnosticStepState; detail?: string };
+interface DiagnosticView {
+    running: boolean;
+    /** Quando è partita la trasmissione di prova (per la barra dei secondi). */
+    probeStartedAt: number | null;
+    probeSeconds: number;
+    steps: Record<DiagnosticStepId, StepView>;
+    result: { ok: boolean; verdict: string; summary: string; finishedAt: number } | null;
+}
+const freshSteps = (): Record<DiagnosticStepId, StepView> => ({
+    dns: { state: 'pending' }, tcp: { state: 'pending' }, auth: { state: 'pending' }, probe: { state: 'pending' },
+});
+let diagnosticView: DiagnosticView = { running: false, probeStartedAt: null, probeSeconds: PROBE_SECONDS, steps: freshSteps(), result: null };
+const publishDiagnostic = () => {
+    if (!boundWindow || boundWindow.isDestroyed()) return;
+    try { boundWindow.webContents.send('DIAGNOSTIC_STATUS', diagnosticView); } catch { /* finestra in chiusura */ }
+};
 
 // Finestra correntemente collegata: aggiornata a ogni initializeIpc così i log
 // raggiungono sempre la finestra viva (su macOS activate ne può nascere una nuova).
@@ -220,23 +245,42 @@ export const initializeIpc = (mainWindow: BrowserWindow) => {
 
     // D2: diagnostica attiva. Occupa il mount per una ventina di secondi, quindi
     // il renderer disabilita il pulsante mentre una sessione è in corso.
+    ipcMain.handle('get-diagnostic-status', () => diagnosticView);
+
     ipcMain.handle('run-connection-test', async (_event, config: DiagnosticConfig) => {
-        if (diagnosticRunning) {
-            return { ok: false, summary: 'test connessione già in corso' };
-        }
+        // Un secondo clic (anche dopo aver chiuso e riaperto la finestra) non è un
+        // test fallito: il test c'è già, e la finestra lo sta mostrando.
+        if (diagnosticRunning) return { started: false, reason: 'running' };
         if (streamManager?.isSessionActive()) {
-            const summary = 'test connessione non avviato: c\'è una sessione di trasmissione attiva (diretta, collegamento o riconnessione) e il test le toglierebbe il canale';
-            emitLog('error', 'system', summary);
-            return { ok: false, summary };
+            emitLog('error', 'system', 'test connessione non avviato: c\'è una sessione di trasmissione attiva (diretta, collegamento o riconnessione) e il test le toglierebbe il canale');
+            return { started: false, reason: 'session' };
         }
         diagnosticRunning = true;
+        diagnosticView = { running: true, probeStartedAt: null, probeSeconds: PROBE_SECONDS, steps: freshSteps(), result: null };
+        publishDiagnostic();
         try {
-            return await runConnectionDiagnostic(config, (level, message) =>
-                emitLog(level, 'system', message),
+            const res = await runConnectionDiagnostic(
+                config,
+                (level, message) => emitLog(level, 'system', message),
+                (step, state, detail) => {
+                    diagnosticView = {
+                        ...diagnosticView,
+                        probeStartedAt: step === 'probe' && state === 'running' ? Date.now() : diagnosticView.probeStartedAt,
+                        steps: { ...diagnosticView.steps, [step]: { state, detail } },
+                    };
+                    publishDiagnostic();
+                },
             );
+            diagnosticView = { ...diagnosticView, running: false, result: { ...res, finishedAt: Date.now() } };
+        } catch (e) {
+            const verdict = `Il test si è interrotto per un errore imprevisto (${(e as Error).message}).`;
+            emitLog('error', 'system', verdict);
+            diagnosticView = { ...diagnosticView, running: false, result: { ok: false, verdict, summary: verdict, finishedAt: Date.now() } };
         } finally {
             diagnosticRunning = false;
+            publishDiagnostic();
         }
+        return { started: true };
     });
 
     // Eventi nati nel renderer (MIX MODE): nel pannello arrivano già, qui vanno
