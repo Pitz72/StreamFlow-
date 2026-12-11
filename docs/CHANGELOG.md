@@ -5,6 +5,33 @@ Formato basato su [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [0.10.6] — 2026-12-11 · Solid Snake
+
+Aggiornamento che chiede prima di scaricare, test di connessione con l'esito a video, due guasti con due nomi, e le medie e lievi dell'[analisi del 13 novembre](./ANALISI-2026-11-13.md). Dettagli e prove in [log/0.10.6.md](./log/0.10.6.md).
+
+### Changed
+- **L'aggiornamento chiede subito, all'apertura.** Appena StreamFlow si apre controlla se c'è una versione nuova e chiede «Vuoi aggiornare adesso?». Con «Sì, aggiorna» compare una barra con percentuale, megabyte e tempo che manca; finito il download StreamFlow si chiude, si installa e si riapre da solo. Con «Non ora» non scarica niente e lo richiede la prossima volta. Se il download si interrompe lo dice e offre «Riprova». Mai durante una diretta. Vale dagli aggiornamenti successivi a questo: il passaggio alla 0.10.6 arriva ancora nel modo vecchio.
+- **«Linea ferma» oppure «Mixer scollegato».** Al posto di «In onda» compare in grande quale dei due guasti c'è, con i secondi. «Linea ferma»: il mixer manda audio, ma non arriva al server (è la rete). «Mixer scollegato»: dal mixer non arriva niente, in onda va silenzio e StreamFlow lo riaggancia da solo (la linea è a posto). In MIX MODE c'è anche «Mix fermo». Le stesse parole nel registro e nelle notifiche di Windows.
+- **La riconnessione insiste di più:** fino a 10 tentativi in circa 13 minuti (prima 5 in circa 4). Un router che si riavvia non chiude più la diretta. A video: «riprovo fra 5 s (tentativo 1 di 10)».
+- **Il timer conta la diretta intera** e non riparte da zero a ogni riconnessione.
+
+### Fixed
+- **La finestra di diagnostica non diceva com'era andato il test.** Ora mostra i quattro passi (server, porta, password, 20 secondi di prova) con ✓ e ✗ grandi, la barra dei secondi, un verdetto a parole in verde o in rosso e il pulsante «Copia l'esito». Si può chiudere e riaprire la finestra durante il test senza perderlo.
+- **Senza Internet** il messaggio era in inglese («I/O error»). Ora: «Il computer non trova il server: quasi sempre manca Internet». A video non compare più la scritta «FFmpeg:».
+- Prima della caduta di una diretta il registro annunciava una «pausa» che in realtà era la connessione già persa.
+- Le barre di livello in modalità normale mostrano il livello vero (senza il guadagno automatico di Windows).
+- «Collegamento in corso» si può annullare.
+- Le registrazioni hanno nel nome l'ora dell'orologio del computer (prima era l'ora di Greenwich).
+- Con StreamFlow aperto oltre la mezzanotte il registro passa al file del giorno nuovo.
+- Niente avviso di Windows Firewall al primo «Vai in onda».
+- Nell'app installata Ctrl+R, F5 e gli strumenti di sviluppo non fanno più niente: un ricaricamento per sbaglio era un buco nella diretta in MIX MODE.
+- Il lettore di schermo legge l'interfaccia con la voce italiana; nelle finestre il tasto Tab resta dentro la finestra.
+- Errori imprevisti del programma finiscono nel registro invece che in una finestra in inglese.
+
+### Note
+- Restano aperte: il test di connessione manda 20 secondi di silenzio sul canale vero (da verificare ascoltando la radio), il primo avvio senza guida (fa parte del benvenuto da progettare), il limitatore sopra il 100 % di volume in modalità normale.
+
+---
 ## [0.10.5] — 2026-11-26 · Solid Snake
 
 Il mixer che si stacca per un attimo non fa più cadere la diretta. Dettagli e misure in [log/0.10.5.md](./log/0.10.5.md).
