@@ -68,7 +68,11 @@ function App() {
     // del main). null = tutto regolare. Fino alla 0.10.3 «In onda» restava
     // acceso anche con l'audio fermo.
     const [stallSeconds, setStallSeconds] = useState<number | null>(null);
-    useEffect(() => window.electronAPI?.onStreamStall?.(setStallSeconds), []);
+    const [stallKind, setStallKind] = useState<'line' | 'mixengine'>('line');
+    useEffect(() => window.electronAPI?.onStreamStall?.((seconds, kind) => {
+        setStallSeconds(seconds);
+        if (kind) setStallKind(kind);
+    }), []);
     // Dispositivo audio staccato: il collegamento resta, in onda va silenzio.
     const [sourceLostSeconds, setSourceLostSeconds] = useState<number | null>(null);
     useEffect(() => window.electronAPI?.onStreamSource?.(setSourceLostSeconds), []);
@@ -365,12 +369,20 @@ function App() {
     // ma passa all'ambra e dice da quanto non esce niente.
     const stalled = streamStatus === 'connected' && stallSeconds !== null;
     const sourceLost = streamStatus === 'connected' && sourceLostSeconds !== null;
+    // Due guasti, due parole (0.10.6): «Linea ferma» è la rete, «Mixer scollegato»
+    // è il cavo. Fino alla 0.10.5 restava «In onda» con un dettaglio generico.
     const baseWord = statusWord[streamStatus] || statusWord.disconnected;
-    const word = stalled || sourceLost ? { ...baseWord, cls: 'text-sf-amberInk' } : baseWord;
-    const detail = stalled
-        ? `l'audio non esce da ${stallSeconds} s`
+    const word = stalled
+        ? { text: stallKind === 'line' ? 'Linea ferma' : 'Mix fermo', cls: 'text-sf-amberInk' }
         : sourceLost
-            ? `dispositivo audio assente: in onda silenzio da ${sourceLostSeconds} s`
+            ? { text: 'Mixer scollegato', cls: 'text-sf-amberInk' }
+            : baseWord;
+    const detail = stalled
+        ? stallKind === 'line'
+            ? `${mixMode ? 'il mix' : 'il mixer'} manda audio ma da ${stallSeconds} s non arriva al server`
+            : `il mix non manda audio da ${stallSeconds} s`
+        : sourceLost
+            ? `in onda silenzio da ${sourceLostSeconds} s · lo riaggancio da solo`
             : statusDetail;
     const nowPlaying = [streamMetadata.artist, streamMetadata.title].filter(Boolean).join(' · ');
 

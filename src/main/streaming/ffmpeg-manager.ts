@@ -15,6 +15,19 @@ import { CaptureSource } from './capture-source';
 // We replace 'app.asar' with 'app.asar.unpacked' to point to the extracted binary.
 const ffmpegPath = ffmpegPathRaw?.replace('app.asar', 'app.asar.unpacked') ?? null;
 
+/**
+ * Perché l'audio non arriva al server (0.10.6, chiesto da Simone dopo il Festival):
+ * - line: il mixer (o il mix) manda audio, ma non parte verso il server → «Linea ferma»;
+ * - mixengine: in MIX MODE il motore del mix non consegna più audio → «Mix fermo».
+ * Il mixer scollegato non passa di qui: dalla 0.10.5 la cattura è separata
+ * dall'invio, il buco si riempie di silenzio e lo segnala STREAM_SOURCE. Quindi in
+ * modalità normale un'uscita ferma è sempre la linea: misurato, non indovinato.
+ */
+export type StallKind = 'line' | 'mixengine';
+
+/** Righe con cui FFmpeg dice che il collegamento col server è perso (dirette del 23/11/2026). */
+const CONNECTION_BROKEN = /Error submitting a packet|Error writing trailer|Error muxing|-1005[34]|WSAECONNRESET|WSAECONNABORTED|Connection reset/i;
+
 interface StreamConfig {
     inputDeviceName: string;
     host: string;
@@ -137,8 +150,8 @@ export class StreamManager {
     private logSink: ((level: 'info' | 'success' | 'error', msg: string) => void) | null = null;
     /** Chi vuole sapere dei cambi di stato oltre alla finestra (allarmi fuori dalla finestra). */
     private statusSink: ((status: StreamStatus, message?: string) => void) | null = null;
-    /** Chi vuole sapere quando l'audio smette di uscire (secondi) e quando riparte (null). */
-    private stallSink: ((seconds: number | null) => void) | null = null;
+    /** Chi vuole sapere quando l'audio smette di uscire (secondi, con il perché) e quando riparte (null). */
+    private stallSink: ((seconds: number | null, kind?: StallKind) => void) | null = null;
     /** Chi vuole sapere quando il dispositivo audio manca (secondi) e quando torna (null). */
     private sourceSink: ((seconds: number | null) => void) | null = null;
     /** Cattura del dispositivo del processo corrente (null in MIX MODE). */
@@ -188,7 +201,7 @@ export class StreamManager {
         this.statusSink = sink;
     }
 
-    public setStallSink(sink: (seconds: number | null) => void) {
+    public setStallSink(sink: (seconds: number | null, kind?: StallKind) => void) {
         this.stallSink = sink;
     }
 
@@ -215,11 +228,11 @@ export class StreamManager {
      * finita). Va alla finestra, che lo scrive accanto a «In onda», e a chi
      * alza gli allarmi fuori dalla finestra.
      */
-    private sendStall(seconds: number | null) {
-        try { this.stallSink?.(seconds); } catch { /* un allarme rotto non ferma la diretta */ }
+    private sendStall(seconds: number | null, kind: StallKind = 'line') {
+        try { this.stallSink?.(seconds, kind); } catch { /* un allarme rotto non ferma la diretta */ }
         if (!this.mainWindow || this.mainWindow.isDestroyed()) return;
         try {
-            this.mainWindow.webContents.send('STREAM_STALL', seconds);
+            this.mainWindow.webContents.send('STREAM_STALL', seconds, kind);
         } catch { /* finestra in chiusura */ }
     }
 
@@ -551,6 +564,8 @@ export class StreamManager {
         let watchdogTimer: ReturnType<typeof setInterval> | null = null;
         /** L'avviso «l'audio non esce» è a video: va tolto quando riparte o il processo finisce. */
         let stallShown = false;
+        /** FFmpeg ha detto che la connessione col server è persa: le righe dopo non sono pause. */
+        let connectionBroken = false;
         /** Cattura del dispositivo legata a QUESTO processo (null in MIX MODE). */
         let capture: CaptureSource | null = null;
         let sourceShown = false;
@@ -566,13 +581,18 @@ export class StreamManager {
             }
         };
         let abortKillTimer: ReturnType<typeof setTimeout> | null = null;
-        const cancelProcessTimers = () => {
+        /**
+         * keepStall: chiusura decisa dal cane da guardia. L'avviso «Linea ferma» resta a
+         * video finché il 'close' non porta la riconnessione: toglierlo subito faceva
+         * tornare «In onda» per i secondi dell'arresto (visto nel collaudo della 0.10.6).
+         */
+        const cancelProcessTimers = (keepStall = false) => {
             cancelConnectionTimeout();
             if (liveConfirmTimer !== null) { clearTimeout(liveConfirmTimer); liveConfirmTimer = null; }
             if (stableTimer !== null) { clearTimeout(stableTimer); stableTimer = null; }
             if (abortKillTimer !== null) { clearTimeout(abortKillTimer); abortKillTimer = null; }
             if (watchdogTimer !== null) { clearInterval(watchdogTimer); watchdogTimer = null; }
-            if (stallShown) { stallShown = false; this.sendStall(null); }
+            if (stallShown && !keepStall) { stallShown = false; this.sendStall(null); }
             capture?.stop();
             if (sourceShown) { sourceShown = false; this.sendSource(null); }
         };
@@ -583,12 +603,12 @@ export class StreamManager {
          * Arresto pulito, con il kill come riserva: la registrazione locale fatta
          * fin lì va chiusa integra, non persa nel buffer del file.
          */
-        const abortProcess = (reason: string | null, immediate = false) => {
+        const abortProcess = (reason: string | null, immediate = false, keepStall = false) => {
             if (aborting) return;
             aborting = true;
             abortedAt = Date.now();
             forcedReason = reason;
-            cancelProcessTimers();
+            cancelProcessTimers(keepStall);
             // Niente da salvare e niente da spedire: chiudere stdin farebbe aprire a
             // FFmpeg una connessione al server solo per dirle addio.
             if (immediate) {
@@ -620,25 +640,28 @@ export class StreamManager {
                 const silentMs = now - lastProgressAt;
                 if (silentMs < StreamManager.STALL_WARN_MS) return;
                 const sec = Math.floor(silentMs / 1000);
-                const cause = !mixMode
-                    ? capture?.isDelivering
-                        ? 'il dispositivo manda audio ma non parte verso il server (rete ferma?)'
-                        : 'rete ferma, oppure il dispositivo audio ha smesso di dare segnale (scollegato?)'
-                    : this.mixBytesWritten - mixBytesAtProgress < StreamManager.MIX_STALL_BYTES
-                        ? 'dal mixer non arriva più audio (motore audio fermo o interfaccia bloccata)'
-                        : 'il mixer manda audio ma non parte verso il server (rete ferma?)';
+                // Con la cattura separata (0.10.5) un dispositivo che tace viene riempito
+                // di silenzio e segnalato a parte («Mixer scollegato», STREAM_SOURCE): se
+                // qui l'audio è fermo, è la linea. In MIX MODE decide il PCM consegnato.
+                const kind: StallKind = !mixMode
+                    ? 'line'
+                    : this.mixBytesWritten - mixBytesAtProgress < StreamManager.MIX_STALL_BYTES ? 'mixengine' : 'line';
+                const cause = kind === 'line'
+                    ? (mixMode ? 'linea ferma: il mix manda audio' : 'linea ferma: il mixer manda audio')
+                        + ' ma non arriva al server (rete lenta o interrotta)'
+                    : 'mix fermo: dal motore del mix non arriva più audio (interfaccia bloccata?)';
 
                 if (!stallShown) {
                     stallShown = true;
                     const left = Math.round((StreamManager.STALL_ABORT_MS - silentMs) / 1000);
-                    this.log('error', `l'audio non sta uscendo da ${sec} secondi: ${cause}. Chi ascolta sente una pausa. `
+                    this.log('error', `${cause}, da ${sec} secondi. Chi ascolta sente una pausa. `
                         + `Se non riparte, fra ${left} secondi chiudo il collegamento e riprovo.`);
                 }
-                this.sendStall(sec);
+                this.sendStall(sec, kind);
 
                 if (silentMs >= StreamManager.STALL_ABORT_MS) {
-                    this.log('error', `✗ audio fermo da ${sec} secondi: chiudo il collegamento e riprovo`);
-                    abortProcess(`l'audio non usciva più da ${sec} secondi: ${cause}`);
+                    this.log('error', `✗ ${kind === 'line' ? 'linea ferma' : 'mix fermo'} da ${sec} secondi: chiudo il collegamento e riprovo`);
+                    abortProcess(`${cause}, da ${sec} secondi`, false, true);
                 }
             }, StreamManager.WATCHDOG_TICK_MS);
         };
@@ -676,6 +699,11 @@ export class StreamManager {
                 if (notice) this.log('error', notice);
             }
 
+            // La connessione col server è già persa: FFmpeg stampa ancora un'ultima riga
+            // di progresso uscendo. Il 23/11/2026 questa veniva annunciata come una
+            // pausa «poi ripartita», subito prima della caduta.
+            if (diagnostic && CONNECTION_BROKEN.test(diagnostic)) connectionBroken = true;
+
             // Righe di progresso: pause nell'invio e riga al minuto nel file.
             if (liveConfirmed) {
                 const progressLines = String(message).split(/\r\n|\r|\n/).map(parseProgress)
@@ -683,7 +711,7 @@ export class StreamManager {
                 const now = Date.now();
                 for (const p of progressLines) {
                     const r = sendMonitor.progress(p, now, progressLines.length > 1);
-                    if (r.stallSec !== undefined) this.log('error', stallMessage(r.stallSec));
+                    if (r.stallSec !== undefined && !connectionBroken) this.log('error', stallMessage(r.stallSec, mixMode));
                     if (r.summary) writeLog('stream', 'info', r.summary);
                 }
             }
@@ -902,7 +930,7 @@ export class StreamManager {
                         if (!sourceShown) {
                             sourceShown = true;
                             this.sourceDrops++;
-                            this.log('error', `il dispositivo audio "${cleanDevice}" ha smesso di mandare audio (scollegato? cavo?): `
+                            this.log('error', `mixer scollegato: il dispositivo audio "${cleanDevice}" ha smesso di mandare audio (cavo? porta USB?). La linea non c'entra: `
                                 + 'resto collegato al server, mando silenzio e lo riaggancio da solo');
                         }
                         this.sendSource(seconds);

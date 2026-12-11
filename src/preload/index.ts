@@ -22,9 +22,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.on('STREAM_STATUS', handler);
         return () => { ipcRenderer.removeListener('STREAM_STATUS', handler); };
     },
-    /** A diretta confermata: da quanti secondi l'audio non esce (null = è ripartito). */
-    onStreamStall: (callback: (seconds: number | null) => void) => {
-        const handler = (_event: IpcRendererEvent, seconds: number | null) => callback(seconds);
+    /** A diretta confermata: da quanti secondi l'audio non esce (null = è ripartito) e perché. */
+    onStreamStall: (callback: (seconds: number | null, kind?: 'line' | 'mixengine') => void) => {
+        const handler = (_event: IpcRendererEvent, seconds: number | null, kind?: 'line' | 'mixengine') => callback(seconds, kind);
         ipcRenderer.on('STREAM_STALL', handler);
         return () => { ipcRenderer.removeListener('STREAM_STALL', handler); };
     },

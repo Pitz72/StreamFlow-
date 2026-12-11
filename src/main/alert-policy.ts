@@ -21,8 +21,8 @@ export type AlertAction =
     | { kind: 'restored' }
     /** La sessione è finita con un errore: non si è in onda. */
     | { kind: 'down'; reason?: string }
-    /** A diretta confermata l'audio non esce da `seconds` secondi. */
-    | { kind: 'stall'; seconds: number }
+    /** A diretta confermata l'audio non esce da `seconds` secondi; `cause` dice se è la linea o il mix. */
+    | { kind: 'stall'; seconds: number; cause: 'line' | 'mixengine' }
     /** Il dispositivo audio manca da `seconds` secondi (in onda va silenzio). */
     | { kind: 'sourceLost'; seconds: number }
     /** Il dispositivo audio segnalato come perso è tornato. */
@@ -84,7 +84,7 @@ export class AlertPolicy {
         }
     }
 
-    onStall(seconds: number | null): AlertAction {
+    onStall(seconds: number | null, cause: 'line' | 'mixengine' = 'line'): AlertAction {
         if (seconds === null) {
             if (!this.stalled) return NONE;
             this.stalled = false;
@@ -92,7 +92,7 @@ export class AlertPolicy {
         }
         if (this.stalled) return NONE;
         this.stalled = true;
-        return { kind: 'stall', seconds };
+        return { kind: 'stall', seconds, cause };
     }
 }
 

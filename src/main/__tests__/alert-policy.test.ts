@@ -53,7 +53,7 @@ describe('avvisi fuori dalla finestra (G13)', () => {
         p.onStatus('connected');
         const seen = [p.onStall(5), p.onStall(6), p.onStall(7), p.onStall(null), p.onStall(null), p.onStall(5)];
 
-        expect(seen[0]).toEqual({ kind: 'stall', seconds: 5 });
+        expect(seen[0]).toEqual({ kind: 'stall', seconds: 5, cause: 'line' });
         expect(kinds(seen)).toEqual(['stall', 'none', 'none', 'clear', 'none', 'stall']);
     });
 

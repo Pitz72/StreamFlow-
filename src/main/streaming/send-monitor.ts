@@ -120,6 +120,9 @@ export class SendMonitor {
 }
 
 /** Avviso a video per una pausa nell'invio. */
-export const stallMessage = (sec: number) =>
-    `l'invio verso il server si è fermato per ${it1(sec)} secondi: `
-    + 'rete lenta o interrotta. Chi ascolta può aver sentito una pausa';
+export const stallMessage = (sec: number, mixMode = false) =>
+    `linea lenta: l'invio verso il server si è fermato per ${it1(sec)} secondi`
+    // In modalità normale la cattura è separata dall'invio (0.10.5): una pausa qui è
+    // la rete. In MIX MODE potrebbe essere anche il motore del mix.
+    + (mixMode ? '. ' : ' (il mixer mandava audio: è la rete). ')
+    + 'Chi ascolta può aver sentito una pausa';

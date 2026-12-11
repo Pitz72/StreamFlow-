@@ -27,7 +27,7 @@ interface ElectronAPI {
     onStreamStatus: (
         callback: (status: 'disconnected' | 'connecting' | 'connected' | 'error' | 'reconnecting', message?: string) => void
     ) => () => void;
-    onStreamStall: (callback: (seconds: number | null) => void) => () => void;
+    onStreamStall: (callback: (seconds: number | null, kind?: 'line' | 'mixengine') => void) => () => void;
     onStreamSource: (callback: (seconds: number | null) => void) => () => void;
     startRefused: (message: string) => void;
     getStreamStatus: () => Promise<{

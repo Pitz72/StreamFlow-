@@ -318,18 +318,20 @@ describe('cane da guardia sull\'audio in uscita (G12)', () => {
 
         await vi.advanceTimersByTimeAsync(1500);
         expect(stalls.at(-1)).toBe(5);
-        expect(logs.join('\n')).toMatch(/l'audio non sta uscendo da 5 secondi/);
+        expect(logs.join('\n')).toMatch(/linea ferma: il mixer manda audio ma non arriva al server.*da 5 secondi/);
         expect(statuses.at(-1)?.[0]).toBe('connected'); // la sessione c'è ancora
         expect(p.stdin.end).not.toHaveBeenCalled();
 
         await vi.advanceTimersByTimeAsync(15_000);
         expect(p.stdin.end).toHaveBeenCalled();
-        expect(stalls.at(-1)).toBeNull();             // l'avviso lascia il posto alla riconnessione
+        // L'avviso resta mentre il processo chiude: niente «In onda» di passaggio.
+        expect(stalls.at(-1)).toBeGreaterThanOrEqual(20);
 
         p.emit('close', 0);
         await flush();
+        expect(stalls.at(-1)).toBeNull();             // l'avviso lascia il posto alla riconnessione
         expect(statuses.at(-1)?.[0]).toBe('reconnecting');
-        expect(logs.join('\n')).toMatch(/connessione persa: l'audio non usciva più da 20 secondi/);
+        expect(logs.join('\n')).toMatch(/connessione persa: linea ferma.*da 20 secondi/);
     });
 
     it('se l\'audio riparte l\'avviso sparisce e il collegamento resta', async () => {
@@ -360,7 +362,7 @@ describe('cane da guardia sull\'audio in uscita (G12)', () => {
         await goLive(p);
         await vi.advanceTimersByTimeAsync(6000);      // niente PCM, niente progresso
 
-        expect(logs.join('\n')).toMatch(/dal mixer non arriva più audio/);
+        expect(logs.join('\n')).toMatch(/mix fermo: dal motore del mix non arriva più audio/);
     });
 
     it('MIX MODE: se il mixer manda audio ma FFmpeg è fermo, il sospetto è la rete', async () => {
@@ -372,7 +374,7 @@ describe('cane da guardia sull\'audio in uscita (G12)', () => {
             await vi.advanceTimersByTimeAsync(1000);
         }
 
-        expect(logs.join('\n')).toMatch(/il mixer manda audio ma non parte verso il server/);
+        expect(logs.join('\n')).toMatch(/linea ferma: il mix manda audio ma non arriva al server/);
     });
 
     it('un controllo arrivato in ritardo (standby del computer) non conta come audio fermo', async () => {
@@ -416,6 +418,50 @@ describe('dispositivo audio staccato a diretta avviata', () => {
         }
     };
     const written = (p: FakeProc) => p.stdin.write.mock.calls.reduce((n, [b]) => n + (b as Buffer).length, 0);
+
+    // 0.10.6: due guasti, due nomi. Il 23/11/2026 il registro non li distingueva.
+    it('mixer staccato: nel registro «mixer scollegato», e la linea non viene accusata', async () => {
+        const p = await startSession();
+        await run(p, 3000);
+        await run(p, 4000, false);
+
+        const text = logs.join('\n');
+        expect(text).toMatch(/mixer scollegato: il dispositivo audio "Microfono USB"/);
+        expect(text).not.toMatch(/linea ferma|linea lenta/);
+        expect(stalls).toEqual([]);                      // il silenzio esce: niente fermo della linea
+    });
+
+    it('linea ferma con il mixer che consegna: avviso con la causa «linea» per gli allarmi', async () => {
+        const seen: Array<[number | null, string | undefined]> = [];
+        sm.setStallSink((s, kind) => seen.push([s, kind]));
+        const p = await startSession();
+        await run(p, 3000);
+        for (let i = 0; i < 14; i++) {
+            lastCapture().stdout.emit('data', Buffer.alloc(96_000));
+            await vi.advanceTimersByTimeAsync(500);
+        }
+
+        expect(seen.find(([s]) => s !== null)).toEqual([5, 'line']);
+        expect(sources).toEqual([]);
+    });
+
+    it('la riga di progresso stampata uscendo dopo un -10054 non è annunciata come pausa', async () => {
+        const p = await startSession();
+        await run(p, 5000);
+        await vi.advanceTimersByTimeAsync(4000);         // la rete si ferma
+        say(p, 'Error submitting a packet to the muxer: Error number -10054 occurred\n' + PROGRESS);
+
+        expect(logs.join('\n')).not.toMatch(/linea lenta/);
+    });
+
+    it('una pausa vera della linea dice che è la rete e non il mixer', async () => {
+        const p = await startSession();
+        await run(p, 5000);                              // confermata, e il monitor ha già visto righe
+        await vi.advanceTimersByTimeAsync(3600);
+        say(p, PROGRESS);
+
+        expect(logs.join('\n')).toMatch(/linea lenta: l'invio verso il server si è fermato per 4,\d secondi \(il mixer mandava audio: è la rete\)/);
+    });
 
     it('l\'audio della cattura arriva a chi spedisce, che legge PCM e non il dispositivo', async () => {
         const p = await startSession();
@@ -506,7 +552,7 @@ describe('dispositivo audio staccato a diretta avviata', () => {
             await vi.advanceTimersByTimeAsync(500);
         }
 
-        expect(logs.join('\n')).toMatch(/il dispositivo manda audio ma non parte verso il server/);
+        expect(logs.join('\n')).toMatch(/linea ferma: il mixer manda audio ma non arriva al server/);
         expect(h.captures).toHaveLength(1);
     });
 

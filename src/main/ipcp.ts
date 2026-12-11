@@ -28,16 +28,23 @@ const applyAlert = (action: AlertAction) => {
         case 'down':
             raiseAlert('critical', 'Non sei in onda', shortReason(action.reason));
             break;
+        // «Linea ferma» e «Mixer scollegato» sono due guasti diversi, con due rimedi
+        // diversi (chiesto da Simone dopo le dirette del Festival, novembre 2026).
         case 'stall':
-            raiseAlert('warning', 'L\'audio non sta uscendo',
-                `Da ${action.seconds} secondi niente arriva al server. Se non riparte, StreamFlow chiude il collegamento e riprova.`);
+            if (action.cause === 'line') {
+                raiseAlert('warning', 'Linea ferma',
+                    `Il mixer manda audio, ma da ${action.seconds} secondi non arriva al server: è la rete. Se non riparte, StreamFlow chiude il collegamento e riprova.`);
+            } else {
+                raiseAlert('warning', 'Mix fermo',
+                    `Da ${action.seconds} secondi il mix non manda audio. Se non riparte, StreamFlow chiude il collegamento e riprova.`);
+            }
             break;
         case 'sourceLost':
-            raiseAlert('warning', 'Il dispositivo audio non risponde',
-                `Da ${action.seconds} secondi in onda va silenzio. Controlla il cavo: appena torna, StreamFlow lo riaggancia da solo.`);
+            raiseAlert('warning', 'Mixer scollegato',
+                `Da ${action.seconds} secondi dal mixer non arriva niente e in onda va silenzio. La linea è a posto: controlla cavo e porta USB, appena torna StreamFlow lo riaggancia da solo.`);
             break;
         case 'sourceBack':
-            resolveAlert('Dispositivo audio riagganciato', 'L\'audio è tornato in onda.');
+            resolveAlert('Mixer riagganciato', 'L\'audio è tornato in onda.');
             break;
         case 'clear':
             clearAlert();
@@ -134,7 +141,7 @@ export const initializeIpc = (mainWindow: BrowserWindow) => {
     // Allarmi fuori dalla finestra: caduta, fine della sessione per errore, audio fermo.
     bindAlertWindow(mainWindow);
     streamManager.setStatusSink((status, message) => applyAlert(alertPolicy.onStatus(status, message)));
-    streamManager.setStallSink((seconds) => applyAlert(alertPolicy.onStall(seconds)));
+    streamManager.setStallSink((seconds, kind) => applyAlert(alertPolicy.onStall(seconds, kind)));
     streamManager.setSourceSink((seconds) => applyAlert(alertPolicy.onSource(seconds)));
 
     // Evento iniziale: rende la barra log immediatamente visibile e conferma l'IPC up.
